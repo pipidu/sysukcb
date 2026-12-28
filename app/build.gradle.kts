@@ -22,8 +22,8 @@ android {
         applicationId = "cn.sysu.kcb"
         minSdk = 26
         targetSdk = 35
-        versionCode = 87
-        versionName = "1.2.15"
+        versionCode = 88
+        versionName = "1.2.16"
         vectorDrawables.useSupportLibrary = true
     }
 
