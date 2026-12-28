@@ -78,6 +78,8 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.layout.Placeable
+import androidx.compose.ui.layout.SubcomposeLayout
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.PlatformTextStyle
@@ -86,6 +88,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.LineHeightStyle
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Constraints
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
@@ -102,6 +105,7 @@ import cn.sysu.kcb.data.local.WeekEntity
 import cn.sysu.kcb.data.prefs.SettingsRepository
 import cn.sysu.kcb.data.prefs.UserSettings
 import cn.sysu.kcb.data.repo.TimetableSnapshot
+import cn.sysu.kcb.domain.CourseCardText
 import cn.sysu.kcb.domain.CourseColors
 import cn.sysu.kcb.domain.CourseField
 import cn.sysu.kcb.domain.PlacedCourse
@@ -1204,32 +1208,11 @@ internal fun TimetableGrid(
                         }
                         .padding(horizontal = 2.dp, vertical = 2.dp),
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(0.dp)) {
-                        if (CourseField.TIME in highlights) {
-                            CourseLine(
-                                "${weekdayLabel(course.dayOfWeek)} ${course.startPeriod}-${course.endPeriod}节",
-                                compactMeta,
-                                ink,
-                                highlight = true,
-                            )
-                        }
-                        CourseLine(course.courseName, compactName, ink, CourseField.NAME in highlights)
-                        if (course.teacher.isNotBlank() || CourseField.TEACHER in highlights) {
-                            CourseLine(course.teacher.ifBlank { "教师已清空" }, compactMeta, ink, CourseField.TEACHER in highlights, maxLines = 1)
-                        }
-                        if (course.place.isNotBlank() || CourseField.PLACE in highlights) {
-                            CourseLine(
-                                displayPlace(course.place).ifBlank { "地点已清空" },
-                                compactMeta,
-                                ink,
-                                CourseField.PLACE in highlights,
-                            )
-                        }
-                        if (course.notes.isNotBlank() || CourseField.NOTES in highlights) {
-                            Spacer(Modifier.height(10.dp))
-                            CourseLine(course.notes.ifBlank { "备注已清空" }, compactMeta, ink, CourseField.NOTES in highlights, maxLines = 2)
-                        }
-                    }
+                    CourseCardBody(
+                        course = course,
+                        highlights = highlights,
+                        ink = ink,
+                    )
                     if (group.size > 1) {
                         Text(
                             "${group.size}",
@@ -1288,12 +1271,126 @@ private fun overlapGroups(courses: List<PlacedCourse>): List<List<PlacedCourse>>
 }
 
 @Composable
+private fun CourseCardBody(
+    course: CourseEntity,
+    highlights: Set<CourseField>,
+    ink: Color,
+) {
+    val showTime = CourseField.TIME in highlights
+    val showTeacher = course.teacher.isNotBlank() || CourseField.TEACHER in highlights
+    val showPlace = course.place.isNotBlank() || CourseField.PLACE in highlights
+    val showNotes = course.notes.isNotBlank() || CourseField.NOTES in highlights
+    val placeText = if (showPlace) displayPlace(course.place).ifBlank { "地点已清空" } else ""
+    SubcomposeLayout(Modifier.fillMaxSize()) { constraints ->
+        val width = constraints.maxWidth
+        val height = constraints.maxHeight
+        val loose = constraints.copy(minWidth = 0, minHeight = 0, maxHeight = Constraints.Infinity)
+        fun measure(slot: String, content: @Composable () -> Unit) =
+            subcompose(slot, content).first().measure(loose.copy(maxWidth = width))
+        val time = if (showTime) {
+            measure("time") {
+                CourseLine(
+                    "${weekdayLabel(course.dayOfWeek)} ${course.startPeriod}-${course.endPeriod}节",
+                    compactMeta,
+                    ink,
+                    highlight = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            null
+        }
+        val teacher = if (showTeacher) {
+            measure("teacher") {
+                CourseLine(
+                    course.teacher.ifBlank { "教师已清空" },
+                    compactMeta,
+                    ink,
+                    CourseField.TEACHER in highlights,
+                    maxLines = 1,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            null
+        }
+        val place = if (showPlace) {
+            measure("place") {
+                CourseLine(
+                    placeText,
+                    compactMeta,
+                    ink,
+                    CourseField.PLACE in highlights,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        } else {
+            null
+        }
+        val notes = if (showNotes) {
+            measure("notes") {
+                Column(Modifier.fillMaxWidth()) {
+                    Spacer(Modifier.height(10.dp))
+                    CourseLine(
+                        course.notes.ifBlank { "备注已清空" },
+                        compactMeta,
+                        ink,
+                        CourseField.NOTES in highlights,
+                        maxLines = 2,
+                        modifier = Modifier.fillMaxWidth(),
+                    )
+                }
+            }
+        } else {
+            null
+        }
+        val shownNotes = notes?.takeIf { (time?.height ?: 0) + (teacher?.height ?: 0) + (place?.height ?: 0) + it.height <= height }
+        val reserved = (time?.height ?: 0) + (teacher?.height ?: 0) + (place?.height ?: 0) + (shownNotes?.height ?: 0)
+        val nameLinePx = compactName.lineHeight.roundToPx().coerceAtLeast(1)
+        val nameBudget = (height - reserved).coerceAtLeast(0)
+        val nameMaxLines = if (nameBudget < nameLinePx) {
+            0
+        } else {
+            CourseCardText.nameMaxLines(nameBudget, nameLinePx, reservedPx = 0)
+        }
+        val name = if (nameMaxLines > 0) {
+            subcompose("name") {
+                CourseLine(
+                    course.courseName,
+                    compactName,
+                    ink,
+                    CourseField.NAME in highlights,
+                    maxLines = nameMaxLines,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }.first().measure(loose.copy(maxWidth = width, maxHeight = nameBudget))
+        } else {
+            null
+        }
+        layout(width, height) {
+            var y = 0
+            fun placeAt(item: Placeable?) {
+                if (item == null) return
+                item.placeRelative(0, y)
+                y += item.height
+            }
+            placeAt(time)
+            placeAt(name)
+            placeAt(teacher)
+            placeAt(place)
+            placeAt(shownNotes)
+        }
+    }
+}
+
+@Composable
 private fun CourseLine(
     text: String,
     style: TextStyle,
     ink: Color,
     highlight: Boolean,
     maxLines: Int = Int.MAX_VALUE,
+    modifier: Modifier = Modifier,
 ) {
     Text(
         text,
@@ -1301,14 +1398,16 @@ private fun CourseLine(
         style = style,
         maxLines = maxLines,
         overflow = TextOverflow.Ellipsis,
-        modifier = if (highlight) {
-            Modifier
-                .clip(RoundedCornerShape(2.dp))
-                .background(Color(0xFFFFF59D))
-                .padding(horizontal = 1.dp)
-        } else {
-            Modifier
-        },
+        modifier = modifier.then(
+            if (highlight) {
+                Modifier
+                    .clip(RoundedCornerShape(2.dp))
+                    .background(Color(0xFFFFF59D))
+                    .padding(horizontal = 1.dp)
+            } else {
+                Modifier
+            },
+        ),
     )
 }
 

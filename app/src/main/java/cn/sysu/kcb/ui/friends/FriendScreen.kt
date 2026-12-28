@@ -63,6 +63,7 @@ import cn.sysu.kcb.data.local.ExamEntity
 import cn.sysu.kcb.data.local.StickyNoteEntity
 import cn.sysu.kcb.data.prefs.UserSettings
 import cn.sysu.kcb.data.repo.SharePack
+import cn.sysu.kcb.domain.SemesterPick
 import cn.sysu.kcb.domain.SemesterRange
 import cn.sysu.kcb.domain.WeekMask
 import cn.sysu.kcb.notify.ClassAlarmScheduler
@@ -92,6 +93,13 @@ fun FriendScreen(viewModel: AppViewModel, onSetupSync: () -> Unit) {
     val webdavBusy by viewModel.webdavBusy.collectAsStateWithLifecycle()
     val nickError by viewModel.webdavNicknameError.collectAsStateWithLifecycle()
     val friends by KcbApp.instance.container.friends.observe().collectAsStateWithLifecycle(emptyList())
+    val localSemesters by KcbApp.instance.container.timetable.semesters.collectAsStateWithLifecycle(emptyList())
+    val viewerSemester = remember(settings.selectedSemester, localSemesters) {
+        SemesterPick.viewerCurrent(
+            selectedSemester = settings.selectedSemester,
+            localCurrent = localSemesters.firstOrNull { it.isCurrent }?.acadYearSemester,
+        )
+    }
     var pane by rememberSaveable { mutableStateOf("timetable") }
     var selectedId by rememberSaveable { mutableStateOf("") }
     var userPickedFriend by rememberSaveable { mutableStateOf(false) }
@@ -216,8 +224,8 @@ fun FriendScreen(viewModel: AppViewModel, onSetupSync: () -> Unit) {
                 pack == null -> Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
                     Text("这份好友课表无法读取", color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.7f))
                 }
-                pane == "exam" -> FriendExamPane(pack)
-                else -> FriendTimetablePane(pack, settings)
+                pane == "exam" -> FriendExamPane(pack, viewerSemester, selected.id)
+                else -> FriendTimetablePane(pack, settings, viewerSemester, selected.id)
             }
         }
     }
@@ -273,10 +281,18 @@ private fun FriendEmpty(
 }
 
 @Composable
-private fun FriendTimetablePane(pack: SharePack, settings: UserSettings) {
+private fun FriendTimetablePane(
+    pack: SharePack,
+    settings: UserSettings,
+    viewerSemester: String,
+    friendKey: String,
+) {
     val themeColor = settings.themeColor
     val semesterOptions = remember(pack) { packSemesterOptions(pack) }
-    var semester by rememberSaveable(pack.exportedAt) { mutableStateOf(pickPackSemester(pack, semesterOptions)) }
+    var semester by remember(friendKey, pack.exportedAt, viewerSemester) {
+        mutableStateOf(pickPackSemester(pack, semesterOptions, viewerSemester))
+    }
+    var userPickedSemester by remember(friendKey, pack.exportedAt, viewerSemester) { mutableStateOf(false) }
     val courses = pack.courses.filter { it.acadYearSemester == semester }
     val weeks = pack.weeks.filter { it.acadYearSemester == semester }
     val periods = pack.periods.filter { it.acadYearSemester == semester }
@@ -298,9 +314,12 @@ private fun FriendTimetablePane(pack: SharePack, settings: UserSettings) {
     var viewingCourses by remember { mutableStateOf<List<CourseEntity>?>(null) }
     var viewingNote by remember { mutableStateOf<StickyNoteEntity?>(null) }
 
-    LaunchedEffect(semesterOptions) {
+    LaunchedEffect(semesterOptions, viewerSemester, userPickedSemester) {
+        if (userPickedSemester && semester in semesterOptions) return@LaunchedEffect
+        val picked = pickPackSemester(pack, semesterOptions, viewerSemester)
+        if (picked.isNotBlank() && picked != semester) semester = picked
         if (semesterOptions.isNotEmpty() && semester !in semesterOptions) {
-            semester = pickPackSemester(pack, semesterOptions)
+            semester = picked
         }
     }
 
@@ -391,6 +410,7 @@ private fun FriendTimetablePane(pack: SharePack, settings: UserSettings) {
                             text = { Text(option) },
                             onClick = {
                                 userPickedWeek = false
+                                userPickedSemester = true
                                 semester = option
                                 semesterMenu = false
                             },
@@ -510,7 +530,7 @@ private fun FriendTimetablePane(pack: SharePack, settings: UserSettings) {
 }
 
 @Composable
-private fun FriendExamPane(pack: SharePack) {
+private fun FriendExamPane(pack: SharePack, viewerSemester: String, friendKey: String) {
     val allExams = pack.exams
     val semesterOptions = remember(pack) {
         allExams.map { it.acadYearSemester }
@@ -518,18 +538,22 @@ private fun FriendExamPane(pack: SharePack) {
             .distinct()
             .sortedByDescending { SemesterRange.ordinal(it) ?: Int.MIN_VALUE }
     }
-    var examSemester by rememberSaveable(pack.exportedAt) {
-        mutableStateOf(pickPackExamSemester(pack, semesterOptions))
+    var examSemester by remember(friendKey, pack.exportedAt, viewerSemester) {
+        mutableStateOf(pickPackExamSemester(pack, semesterOptions, viewerSemester))
     }
+    var userPickedExamSemester by remember(friendKey, pack.exportedAt, viewerSemester) { mutableStateOf(false) }
     var selectedWeekId by rememberSaveable(examSemester, pack.exportedAt) { mutableStateOf("all") }
     var semesterMenu by remember { mutableStateOf(false) }
     val examWeeks = pack.examWeeks.filter { it.acadYearSemester == examSemester }
     val exams = allExams.filter { it.acadYearSemester == examSemester }
     val visible = exams.filter { selectedWeekId == "all" || it.examWeekId == selectedWeekId }
 
-    LaunchedEffect(semesterOptions) {
+    LaunchedEffect(semesterOptions, viewerSemester, userPickedExamSemester) {
+        if (userPickedExamSemester && examSemester in semesterOptions) return@LaunchedEffect
+        val picked = pickPackExamSemester(pack, semesterOptions, viewerSemester)
+        if (picked.isNotBlank() && picked != examSemester) examSemester = picked
         if (semesterOptions.isNotEmpty() && examSemester !in semesterOptions) {
-            examSemester = pickPackExamSemester(pack, semesterOptions)
+            examSemester = picked
         }
     }
     LaunchedEffect(examSemester) { selectedWeekId = "all" }
@@ -555,6 +579,7 @@ private fun FriendExamPane(pack: SharePack) {
                                 })
                             },
                             onClick = {
+                                userPickedExamSemester = true
                                 examSemester = option
                                 semesterMenu = false
                             },
@@ -676,18 +701,14 @@ private fun packSemesterOptions(pack: SharePack): List<String> {
         .sortedByDescending { SemesterRange.ordinal(it) ?: Int.MIN_VALUE }
 }
 
-private fun pickPackSemester(pack: SharePack, options: List<String>): String {
-    val current = pack.semesters.firstOrNull { it.isCurrent }?.acadYearSemester
-    if (current != null && pack.courses.any { it.acadYearSemester == current }) return current
-    return pack.courses.groupingBy { it.acadYearSemester }.eachCount().maxByOrNull { it.value }?.key
-        ?: options.firstOrNull().orEmpty()
+private fun pickPackSemester(pack: SharePack, options: List<String>, viewerSemester: String): String {
+    val packCurrent = pack.semesters.firstOrNull { it.isCurrent }?.acadYearSemester
+    return SemesterPick.pickAvailable(options, preferred = viewerSemester, fallbackPreferred = packCurrent)
 }
 
-private fun pickPackExamSemester(pack: SharePack, options: List<String>): String {
-    val current = pack.semesters.firstOrNull { it.isCurrent }?.acadYearSemester
-    if (current != null && pack.exams.any { it.acadYearSemester == current }) return current
-    return pack.exams.groupingBy { it.acadYearSemester }.eachCount().maxByOrNull { it.value }?.key
-        ?: options.firstOrNull().orEmpty()
+private fun pickPackExamSemester(pack: SharePack, options: List<String>, viewerSemester: String): String {
+    val packCurrent = pack.semesters.firstOrNull { it.isCurrent }?.acadYearSemester
+    return SemesterPick.pickAvailable(options, preferred = viewerSemester, fallbackPreferred = packCurrent)
 }
 
 private fun packMaxWeek(
